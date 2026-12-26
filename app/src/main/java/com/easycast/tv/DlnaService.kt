@@ -23,11 +23,13 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 
 /**
@@ -41,6 +43,8 @@ class DlnaService : Service(), RendererListener {
         fun onStatus(text: String?)
         fun onAspect(aspect: Float)
         fun onPlaybackActive(active: Boolean)
+        fun onVideoOutputChanged(mediaId: String?)
+        fun onFirstVideoFrame(mediaId: String, output: Any, renderTimeMs: Long)
     }
 
     companion object {
@@ -110,6 +114,9 @@ class DlnaService : Service(), RendererListener {
         private set
     var aspect = 0f
         private set
+    var videoMediaId: String? = null
+        private set
+    private var nextMediaId = 0L
 
     // Snapshot for the DLNA threads (ExoPlayer may only be touched on the main thread).
     @Volatile private var cState = "STOPPED"
@@ -146,19 +153,36 @@ class DlnaService : Service(), RendererListener {
             }
 
             override fun onVideoSizeChanged(size: VideoSize) {
-                val w = size.width * size.pixelWidthHeightRatio
-                val h = size.height.toFloat()
-                // Portrait streams may be signalled as rotated 90/270.
-                val rotated = size.unappliedRotationDegrees % 180 != 0
-                aspect = if (w <= 0f || h <= 0f) 0f else if (rotated) h / w else w / h
-                if (size.width > 0) AppLog.i("视频画面 ${size.width}x${size.height}${if (rotated) "（旋转）" else ""}")
-                ui?.onAspect(aspect)
+                updateVideoAspect(size)
+                if (size.width > 0) {
+                    val rotation = if (size.unappliedRotationDegrees % 180 != 0) "（旋转）" else ""
+                    AppLog.i("视频画面 ${size.width}x${size.height}$rotation")
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (player.playerError !== error) return
+                clearVideoOutput()
                 val cause = error.cause?.message ?: error.message
                 AppLog.e("播放失败 ${error.errorCodeName}: $cause")
                 setStatus("播放失败：${error.errorCodeName}\n请回到抖音重新点击投屏")
+            }
+        })
+        player.addAnalyticsListener(object : AnalyticsListener {
+            private val window = Timeline.Window()
+
+            override fun onRenderedFirstFrame(
+                eventTime: AnalyticsListener.EventTime,
+                output: Any,
+                renderTimeMs: Long,
+            ) {
+                val mediaId = videoMediaId ?: return
+                if (eventTime.mediaPeriodId == null ||
+                    eventTime.windowIndex !in 0 until eventTime.timeline.windowCount ||
+                    eventTime.timeline.getWindow(eventTime.windowIndex, window).mediaItem.mediaId != mediaId
+                ) return
+                if (aspect == 0f) updateVideoAspect(player.videoSize)
+                ui?.onFirstVideoFrame(mediaId, output, renderTimeMs)
             }
         })
 
@@ -192,6 +216,8 @@ class DlnaService : Service(), RendererListener {
 
     override fun onDestroy() {
         instance = null
+        clearVideoOutput()
+        ui = null
         main.removeCallbacksAndMessages(null)
         networkCallback?.let {
             try {
@@ -373,9 +399,9 @@ class DlnaService : Service(), RendererListener {
 
     fun stopPlayback() {
         AppLog.i("停止播放")
+        clearVideoOutput()
         player.stop()
         player.clearMediaItems()
-        aspect = 0f
         pausedAt = 0
         setStatus(idleText())
     }
@@ -393,9 +419,11 @@ class DlnaService : Service(), RendererListener {
         val live = player.isCurrentMediaItemLive || player.duration == C.TIME_UNSET
         val uri = currentUri
         // A paused live stream is stale after a few seconds: reload to jump back to the live edge.
-        if (pausedAt > 0 && live && uri != null && SystemClock.elapsedRealtime() - pausedAt > 5000) {
-            player.setMediaItem(MediaItem.fromUri(uri))
-            player.prepare()
+        if (uri != null && player.playerError != null) {
+            openMedia(uri, autoPlay = true)
+            setStatus("正在加载直播…")
+        } else if (pausedAt > 0 && live && uri != null && SystemClock.elapsedRealtime() - pausedAt > 5000) {
+            openMedia(uri, autoPlay = true)
             setStatus("正在回到直播…")
         }
         pausedAt = 0
@@ -454,10 +482,32 @@ class DlnaService : Service(), RendererListener {
         currentUri = url
         recordCast(url)
         pausedAt = 0
-        player.setMediaItem(MediaItem.fromUri(url))
+        openMedia(url, autoPlay)
+        setStatus("正在加载直播…")
+    }
+
+    private fun openMedia(url: String, autoPlay: Boolean) {
+        clearVideoOutput()
+        val mediaId = "cast-${++nextMediaId}"
+        videoMediaId = mediaId
+        player.setMediaItem(MediaItem.Builder().setUri(url).setMediaId(mediaId).build())
+        ui?.onVideoOutputChanged(mediaId)
         player.playWhenReady = autoPlay
         player.prepare()
-        setStatus("正在加载直播…")
+    }
+
+    private fun clearVideoOutput() {
+        videoMediaId = null
+        aspect = 0f
+        ui?.onVideoOutputChanged(null)
+    }
+
+    private fun updateVideoAspect(size: VideoSize) {
+        val w = size.width * size.pixelWidthHeightRatio
+        val h = size.height.toFloat()
+        val rotated = size.unappliedRotationDegrees % 180 != 0
+        aspect = if (w <= 0f || h <= 0f) 0f else if (rotated) h / w else w / h
+        ui?.onAspect(aspect)
     }
 
     /** Play a URL from the recent-casts list again. Main thread. */

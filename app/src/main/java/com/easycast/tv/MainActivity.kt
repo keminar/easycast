@@ -6,11 +6,14 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.InputFilter
 import android.text.InputType
 import android.text.SpannableStringBuilder
@@ -18,7 +21,10 @@ import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.Surface
+import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.TextureView
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
@@ -37,6 +43,11 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+// This Sony MediaTek firmware can display stale pixels through its SurfaceView video overlay.
+internal fun usesBraviaTextureOutput(manufacturer: String, device: String, hardware: String, sdk: Int): Boolean =
+    manufacturer.equals("Sony", ignoreCase = true) &&
+        device == "BRAVIA_ATV3_4K" && hardware == "mt5891" && sdk == Build.VERSION_CODES.O
+
 /**
  * Full-screen view onto the player owned by [DlnaService]. Cast from Douyin's live room
  * ("投屏" button) to this TV; the service receives the stream URL and starts this screen.
@@ -48,7 +59,14 @@ class MainActivity : Activity(), DlnaService.Ui {
 
     private val main = Handler(Looper.getMainLooper())
     private lateinit var root: FrameLayout
-    private lateinit var surface: SurfaceView
+    private lateinit var videoHost: FrameLayout
+    private lateinit var videoCover: View
+    private var videoView: View? = null
+    private var surfaceCallback: SurfaceHolder.Callback? = null
+    private var outputSurface: Surface? = null
+    private var useTextureOutput = false
+    private var outputMediaId: String? = null
+    private var surfaceCreatedAt = Long.MAX_VALUE
     private lateinit var status: TextView          // centered text while loading / paused
     private lateinit var idleLayout: LinearLayout   // header + log + buttons
     private lateinit var infoView: TextView
@@ -80,15 +98,19 @@ class MainActivity : Activity(), DlnaService.Ui {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        useTextureOutput = usesBraviaTextureOutput(Build.MANUFACTURER, Build.DEVICE, Build.HARDWARE, Build.VERSION.SDK_INT)
+        if (useTextureOutput) AppLog.i("视频输出兼容模式 TextureView")
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        surface = SurfaceView(this)
+        videoHost = FrameLayout(this)
+        videoCover = View(this).apply { setBackgroundColor(Color.BLACK) }
+        videoHost.addView(videoCover, FrameLayout.LayoutParams(-1, -1))
         status = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 28f
             gravity = Gravity.CENTER
             visibility = View.GONE
         }
-        root.addView(surface, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        root.addView(videoHost, FrameLayout.LayoutParams(-1, -1))
         root.addView(status, FrameLayout.LayoutParams(-1, -1))
         root.addView(buildIdleLayout(), FrameLayout.LayoutParams(-1, -1))
         root.addView(buildSeekPanel(), FrameLayout.LayoutParams(dp(720), -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
@@ -181,10 +203,8 @@ class MainActivity : Activity(), DlnaService.Ui {
     override fun onStop() {
         AppLog.listener = null
         main.removeCallbacks(attachRetry)
-        attached?.let {
-            it.ui = null
-            it.player.clearVideoSurfaceView(surface)
-        }
+        detachVideoOutput()
+        attached?.let { if (it.ui === this) it.ui = null }
         attached = null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onStop()
@@ -202,10 +222,8 @@ class MainActivity : Activity(), DlnaService.Ui {
         attached = svc
         svc.ui = this
         onPlaybackActive(svc.isPlaybackActive())
-        svc.player.setVideoSurfaceView(surface)
-        aspect = svc.aspect
+        onVideoOutputChanged(svc.videoMediaId)
         onStatus(svc.status)
-        fitSurface()
     }
 
     // ---- DlnaService.Ui (main thread) ----
@@ -218,6 +236,108 @@ class MainActivity : Activity(), DlnaService.Ui {
     override fun onAspect(aspect: Float) {
         this.aspect = aspect
         fitSurface()
+    }
+
+    override fun onVideoOutputChanged(mediaId: String?) {
+        detachVideoOutput()
+        val svc = attached ?: return
+        aspect = svc.aspect
+        if (mediaId == null) return
+        outputMediaId = mediaId
+        val view = if (useTextureOutput) createTextureOutput(svc) else createSurfaceOutput()
+        videoView = view
+        videoHost.addView(view, 0, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        fitSurface()
+        if (view is SurfaceView) svc.player.setVideoSurfaceView(view)
+    }
+
+    private fun createSurfaceOutput(): SurfaceView {
+        val view = SurfaceView(this)
+        val callback = object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                if (videoView === view) bindOutput(holder.surface, "SurfaceView")
+            }
+
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                if (videoView === view) forgetOutput()
+            }
+        }
+        surfaceCallback = callback
+        view.holder.addCallback(callback)
+        return view
+    }
+
+    private fun createTextureOutput(svc: DlnaService): TextureView {
+        val view = TextureView(this)
+        view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
+                if (videoView !== view) return
+                val target = Surface(texture)
+                bindOutput(target, "TextureView")
+                svc.player.setVideoSurface(target)
+            }
+
+            override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {}
+
+            override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+                if (videoView === view) releaseTextureOutput(svc)
+                return true
+            }
+
+            override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {}
+        }
+        return view
+    }
+
+    private fun bindOutput(target: Surface, type: String) {
+        outputSurface = target
+        surfaceCreatedAt = SystemClock.elapsedRealtime()
+        AppLog.i("视频输出已创建 $outputMediaId $type surface=${System.identityHashCode(target)}")
+    }
+
+    private fun forgetOutput() {
+        outputSurface = null
+        surfaceCreatedAt = Long.MAX_VALUE
+        videoCover.visibility = View.VISIBLE
+    }
+
+    private fun releaseTextureOutput(svc: DlnaService?) {
+        val target = outputSurface
+        forgetOutput()
+        if (target != null) {
+            svc?.player?.clearVideoSurface(target)
+            target.release()
+        }
+    }
+
+    override fun onFirstVideoFrame(mediaId: String, output: Any, renderTimeMs: Long) {
+        val target = outputSurface ?: return
+        if (outputMediaId != mediaId || output !== target || !target.isValid ||
+            renderTimeMs < surfaceCreatedAt || videoCover.visibility != View.VISIBLE
+        ) return
+        videoCover.visibility = View.GONE
+        AppLog.i("视频首帧已显示 $mediaId surface=${System.identityHashCode(target)}")
+    }
+
+    private fun detachVideoOutput() {
+        videoCover.visibility = View.VISIBLE
+        val old = videoView ?: return
+        val mediaId = outputMediaId
+        outputMediaId = null
+        videoView = null
+        if (old is SurfaceView) {
+            forgetOutput()
+            surfaceCallback?.let { old.holder.removeCallback(it) }
+            surfaceCallback = null
+            attached?.player?.clearVideoSurfaceView(old)
+        } else if (old is TextureView) {
+            old.surfaceTextureListener = null
+            releaseTextureOutput(attached)
+        }
+        videoHost.removeView(old)
+        AppLog.i("视频输出已移除 $mediaId")
     }
 
     /**
@@ -442,6 +562,7 @@ class MainActivity : Activity(), DlnaService.Ui {
 
     /** Letterbox the video: keep its aspect ratio, centered, black bars elsewhere. */
     private fun fitSurface() {
+        val view = videoView ?: return
         val rw = root.width
         val rh = root.height
         if (rw == 0 || rh == 0 || aspect <= 0f) return
@@ -450,11 +571,11 @@ class MainActivity : Activity(), DlnaService.Ui {
         } else {
             rw to (rw / aspect).toInt()
         }
-        val lp = surface.layoutParams as FrameLayout.LayoutParams
+        val lp = view.layoutParams as FrameLayout.LayoutParams
         if (lp.width != w || lp.height != h) {
             lp.width = w
             lp.height = h
-            surface.layoutParams = lp
+            view.layoutParams = lp
         }
     }
 
