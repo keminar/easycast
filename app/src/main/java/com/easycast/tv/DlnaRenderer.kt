@@ -172,7 +172,14 @@ class DlnaRenderer(
                 val st = Regex("(?im)^ST:\\s*(.+?)\\s*$").find(text)?.groupValues?.get(1) ?: continue
                 val replies = if (st.equals("ssdp:all", true)) targets
                 else targets.filter { it.equals(st, true) }
-                AppLog.i("收到搜索 ${p.address.hostAddress}  ST=$st  回应 ${replies.size} 条")
+                // The client-reported User-Agent helps identify which software sent the search.
+                val ua = text.lineSequence().takeWhile { it.isNotBlank() }
+                    .firstOrNull { it.startsWith("USER-AGENT:", ignoreCase = true) }
+                    ?.substringAfter(':')?.replace(Regex("[\\p{Cc}\\p{Cf}]"), " ")
+                    ?.trim()?.takeIf { it.isNotEmpty() }
+                    ?.let { if (it.length > 90) "${it.take(90)}…" else it }
+                AppLog.i("收到搜索 ${p.address.hostAddress}  ST=$st  回应 ${replies.size} 条" +
+                    (ua?.let { "  客户端=$it" } ?: ""))
                 val addr = p.address
                 val port = p.port
                 val packets = replies.map { t ->
