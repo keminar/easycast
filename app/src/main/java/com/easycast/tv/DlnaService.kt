@@ -22,6 +22,7 @@ import android.view.Display
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.VideoSize
@@ -123,6 +124,7 @@ class DlnaService : Service(), RendererListener {
     @Volatile private var cPos = 0L
     @Volatile private var cDur = 0L
     @Volatile private var cSeekable = false
+    @Volatile private var cSpeed = SpeedPolicy.NORMAL
 
     override fun onCreate() {
         super.onCreate()
@@ -447,6 +449,7 @@ class DlnaService : Service(), RendererListener {
             cPos = player.currentPosition.coerceAtLeast(0)
             cDur = if (player.duration == C.TIME_UNSET) 0 else player.duration
             cSeekable = player.playbackState != Player.STATE_IDLE && player.isCurrentMediaItemSeekable
+            cSpeed = SpeedPolicy.clamp(player.playbackParameters.speed)
             // Tell the activity when to hold/release FLAG_KEEP_SCREEN_ON (only while really playing).
             val active = isPlaybackActive()
             if (active != lastActive) {
@@ -532,6 +535,22 @@ class DlnaService : Service(), RendererListener {
         main.post { if (player.isCurrentMediaItemSeekable) player.seekTo(ms) }
     }
 
+    override fun onSpeed(speed: Float) {
+        main.post { setSpeed(speed) }
+    }
+
+    /** Set playback speed while keeping the original pitch. Main thread. */
+    fun setSpeed(speed: Float): Float {
+        val s = SpeedPolicy.clamp(speed)
+        player.playbackParameters = PlaybackParameters(s)
+        cSpeed = s
+        AppLog.i("播放倍速：${SpeedPolicy.format(s)}")
+        return s
+    }
+
+    /** Move to the next preset speed up or down (remote control). Main thread. */
+    fun stepSpeed(up: Boolean): Float = setSpeed(SpeedPolicy.next(cSpeed, up))
+
     /** Renaming touches prefs and re-announces over the network, so it hops to the main thread. */
     override fun onRename(name: String) {
         main.post { renameDevice(name) }
@@ -557,4 +576,5 @@ class DlnaService : Service(), RendererListener {
     override fun positionMs() = cPos
     override fun durationMs() = cDur
     override fun seekable() = cSeekable
+    override fun playbackSpeed() = cSpeed
 }

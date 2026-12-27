@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 )
@@ -60,6 +61,7 @@ func (a *app) uiHandler() http.Handler {
 	mux.HandleFunc("/api/play-live", a.playLive)
 	mux.HandleFunc("/api/rename", a.rename)
 	mux.HandleFunc("/api/seek", a.tvSeek)
+	mux.HandleFunc("/api/speed", a.setSpeed)
 	mux.HandleFunc("/api/tv/", a.tvCommand)
 	mux.HandleFunc("/api/firewall", a.firewall)
 	mux.HandleFunc("/api/browse", a.browse)
@@ -97,6 +99,11 @@ func (a *app) status(w http.ResponseWriter, r *http.Request) {
 		} else {
 			tv["ok"], tv["device"], tv["state"], tv["uri"] = true, st["device"], st["state"], st["uri"]
 			tv["pos"], tv["dur"], tv["seekable"] = st["pos"], st["dur"], st["seekable"]
+			speed := 1.0 // older TV apps don't report speed
+			if v, ok := st["speed"].(float64); ok {
+				speed = v
+			}
+			tv["speed"] = speed
 		}
 	}
 	rtmpAddr := cfg.RTMPListen
@@ -282,6 +289,22 @@ func (a *app) rename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "device": name})
+}
+
+func (a *app) setSpeed(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Speed *float64 `json:"speed"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Speed == nil ||
+		math.IsNaN(*in.Speed) || math.IsInf(*in.Speed, 0) || *in.Speed < 0.75 || *in.Speed > 1 {
+		fail(w, 400, fmt.Errorf("倍速需在 0.75～1 之间，例如 0.85"))
+		return
+	}
+	if err := a.tv().setSpeed(*in.Speed); err != nil {
+		fail(w, 502, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "speed": *in.Speed})
 }
 
 func (a *app) tvCommand(w http.ResponseWriter, r *http.Request) {

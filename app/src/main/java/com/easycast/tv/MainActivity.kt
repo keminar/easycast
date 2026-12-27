@@ -765,7 +765,9 @@ class MainActivity : Activity(), DlnaService.Ui {
         val dur = if (p.duration == C.TIME_UNSET) 0L else p.duration
         val pos = p.currentPosition.coerceAtLeast(0)
         val icon = if (p.playWhenReady) "▶" else "⏸"
-        val time = if (dur > 0) "$icon  ${fmtTime(pos)} / ${fmtTime(dur)}" else "$icon  直播"
+        val speed = SpeedPolicy.clamp(attached?.playbackSpeed() ?: SpeedPolicy.NORMAL)
+        val speedTag = if (speed == SpeedPolicy.NORMAL) "" else "    ${SpeedPolicy.format(speed)}"
+        val time = if (dur > 0) "$icon  ${fmtTime(pos)} / ${fmtTime(dur)}$speedTag" else "$icon  直播$speedTag"
         seekText.text = seekNote?.let { "$it\n$time" } ?: time
         seekProgress.progress = if (dur > 0) (pos * 1000 / dur).toInt() else 0
         seekProgress.visibility = if (dur > 0) View.VISIBLE else View.GONE
@@ -806,6 +808,21 @@ class MainActivity : Activity(), DlnaService.Ui {
                     if (ok) (if (s > 0) "快进 $secs 秒" else "后退 $secs 秒")
                     else "直播流（或不支持拖动的视频）无法快进/后退"
                 )
+                return true
+            }
+        }
+
+        // While something plays: up/down = slower/faster playback speed.
+        if (svc != null && svc.player.playbackState != Player.STATE_IDLE) {
+            val up = when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> true
+                KeyEvent.KEYCODE_DPAD_DOWN -> false
+                else -> null
+            }
+            if (up != null) {
+                if (event.repeatCount > 0) return true
+                val s = svc.stepSpeed(up)
+                showSeekInfo("倍速 ${SpeedPolicy.format(s)}")
                 return true
             }
         }

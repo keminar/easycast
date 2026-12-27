@@ -32,6 +32,10 @@ interface RendererListener {
     fun durationMs(): Long
     /** False for live streams and for servers without Range support: there is nothing to seek in. */
     fun seekable(): Boolean
+    /** Set playback speed (0.5–3.0), e.g. from the web page or a DLNA controller. */
+    fun onSpeed(speed: Float)
+    /** Current playback speed, reported by /api/state and GetTransportInfo. */
+    fun playbackSpeed(): Float
 }
 
 /**
@@ -406,7 +410,18 @@ class DlnaRenderer(
             "/api/state" ->
                 "200 OK" to "{\"state\":${json(listener.transportState())},\"uri\":${json(currentUri)}," +
                     "\"device\":${json(friendlyName)},\"ip\":${json(localIp)}," +
-                    "\"pos\":${listener.positionMs()},\"dur\":${listener.durationMs()},\"seekable\":${listener.seekable()}}"
+                    "\"pos\":${listener.positionMs()},\"dur\":${listener.durationMs()}," +
+                    "\"seekable\":${listener.seekable()},\"speed\":${listener.playbackSpeed()}}"
+            "/api/speed" -> {
+                val speed = SpeedPolicy.parse(params["speed"])
+                if (speed == null || params["speed"].isNullOrBlank()) {
+                    "400 Bad Request" to error("倍速需在 ${SpeedPolicy.MIN}～${SpeedPolicy.MAX} 之间，例如 1.5")
+                } else {
+                    AppLog.i("网页设置倍速：${SpeedPolicy.format(speed)}")
+                    listener.onSpeed(speed)
+                    "200 OK" to "{\"ok\":true,\"speed\":$speed}"
+                }
+            }
             "/api/seek" -> {
                 if (!listener.seekable()) {
                     "409 Conflict" to error("这个视频不能快进/后退（直播流，或文件服务器不支持 Range）")
@@ -491,7 +506,10 @@ class DlnaRenderer(
                     currentUri = arg(body, "CurrentURI") ?: ""
                     listener.onSetUri(currentUri); ""
                 }
-                "Play" -> { listener.onPlay(); "" }
+                "Play" -> {
+                    SpeedPolicy.parse(arg(body, "Speed"))?.let { listener.onSpeed(it) }
+                    listener.onPlay(); ""
+                }
                 "Pause" -> { listener.onPause(); "" }
                 "Stop" -> { listener.onStop(); "" }
                 "Seek" -> {
@@ -500,7 +518,8 @@ class DlnaRenderer(
                 }
                 "GetTransportInfo" ->
                     tag("CurrentTransportState", listener.transportState()) +
-                        tag("CurrentTransportStatus", "OK") + tag("CurrentSpeed", "1")
+                        tag("CurrentTransportStatus", "OK") +
+                        tag("CurrentSpeed", listener.playbackSpeed().toString())
                 "GetPositionInfo" ->
                     tag("Track", "1") + tag("TrackDuration", fmt(listener.durationMs())) +
                         tag("TrackMetaData", "") + tag("TrackURI", currentUri) +

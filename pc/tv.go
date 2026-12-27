@@ -92,6 +92,11 @@ func (c tvClient) command(name string) error {
 	return err
 }
 
+func (c tvClient) setSpeed(speed float64) error {
+	_, err := c.call("/api/speed", url.Values{"speed": {strconv.FormatFloat(speed, 'f', -1, 64)}})
+	return err
+}
+
 // rename changes the name the TV advertises, which is what phone cast lists show.
 func (c tvClient) rename(name string) error {
 	_, err := c.call("/api/name", url.Values{"name": {name}})

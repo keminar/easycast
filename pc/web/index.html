@@ -21,6 +21,8 @@
   button:hover { background: #444; }
   button.primary { background: #1e88e5; } button.primary:hover { background: #3b99ee; }
   button.danger { background: #8a2c2c; }
+  .speedbtn { padding: 7px 12px; font-size: 14px; }
+  .speedbtn.active { background: #1e88e5; }
   .dot { width: 10px; height: 10px; border-radius: 50%; background: #666; display: inline-block; }
   .dot.ok { background: #4cd964; } .dot.bad { background: #ff5a5a; } .dot.wait { background: #ffcc00; }
   .muted { color: #999; font-size: 13px; }
@@ -32,7 +34,7 @@
 </head>
 <body>
 <div class="wrap">
-  <h1>EasyCast 电脑端 <span style="font-size:12px;color:#5a5a5a;font-weight:400;vertical-align:middle">v2026-11-03b</span></h1>
+  <h1>EasyCast 电脑端 <span style="font-size:12px;color:#5a5a5a;font-weight:400;vertical-align:middle">v2026-12-27c</span></h1>
   <div class="sub">把本地视频、OBS 画面推送到电视上的「简易投屏」</div>
   <div id="msg"></div>
 
@@ -78,6 +80,11 @@
       <button id="listdir" class="primary">列出视频</button>
     </div>
     <div class="muted" style="margin-top:6px">点「浏览…」在本页面内逐级选文件夹（不弹系统窗口，也不会被浏览器挡住）；选好文件夹后，里面的视频（不含子目录）会按文件名顺序依次推到电视，一个播完自动播下一个。</div>
+    <div class="row" id="dir-select-actions" style="display:none">
+      <button id="dir-all">全选</button>
+      <button id="dir-invert">反选</button>
+      <span class="muted" id="dir-count"></span>
+    </div>
     <div id="dirlist" style="margin-top:10px"></div>
     <div class="row" id="playlist-actions" style="display:none">
       <button id="pl-start" class="primary">▶ 顺序播放</button>
@@ -114,6 +121,14 @@
       <button id="b10">⏪ 10 秒</button>
       <button id="f10">10 秒 ⏩</button>
       <button id="f60">60 秒 ⏩</button>
+    </div>
+    <div class="row" id="speedrow">
+      <span class="muted">倍速（电视遥控器上下键也可调）：</span>
+      <button class="speedbtn" data-speed="0.75">0.75x</button>
+      <button class="speedbtn" data-speed="0.8">0.8x</button>
+      <button class="speedbtn" data-speed="0.85">0.85x</button>
+      <button class="speedbtn" data-speed="0.9">0.9x</button>
+      <button class="speedbtn" data-speed="1">1x</button>
     </div>
   </div>
 
@@ -207,8 +222,9 @@ function refresh() {
     TV = s.tv || {};
     if (!TV.configured) { d.className = 'dot'; info.textContent = '未连接 · 还没有填电视地址和口令'; }
     else if (!TV.linked) { d.className = 'dot'; info.textContent = '未连接 · 已断开（地址和口令已保留，点「保存并连接」重新连上）'; }
-    else if (TV.ok) { d.className = 'dot ok'; info.textContent = '已连接 · ' + (TV.device || '电视') + '（' + (s.config.tv_addr || '') + '） · 播放状态：' + (STATES[TV.state] || TV.state); }
+    else if (TV.ok) { d.className = 'dot ok'; info.textContent = '已连接 · ' + (TV.device || '电视') + '（' + (s.config.tv_addr || '') + '） · 播放状态：' + (STATES[TV.state] || TV.state) + (TV.speed && TV.speed !== 1 ? ' · ' + TV.speed + 'x' : ''); }
     else { d.className = 'dot bad'; info.textContent = '未连接 · ' + TV.error; }
+    showSpeed(TV);
     $('tvremember').style.display = TV.configured ? 'block' : 'none';
 
     // Only a TV that actually answers counts as connected: when it is unreachable (cable pulled,
@@ -309,7 +325,11 @@ var dirItems = []; // [{name, url}], in display order
 function renderDirList() {
   var box = $('dirlist');
   box.textContent = '';
-  if (!dirItems.length) { $('playlist-actions').style.display = 'none'; return; }
+  if (!dirItems.length) {
+    $('playlist-actions').style.display = 'none';
+    $('dir-select-actions').style.display = 'none';
+    return;
+  }
   var ul = document.createElement('div');
   ul.style.cssText = 'display:flex;flex-direction:column;gap:2px;border:1px solid #292929;border-radius:8px;padding:6px 8px;max-height:320px;overflow:auto';
   dirItems.forEach(function (it, i) {
@@ -327,9 +347,29 @@ function renderDirList() {
   });
   box.appendChild(ul);
   $('playlist-actions').style.display = 'flex';
+  $('dir-select-actions').style.display = 'flex';
   $('pl-start').style.display = '';
   $('pl-stop').style.display = 'none';
+  updateDirCount();
 }
+
+function dirCheckboxes() { return $('dirlist').querySelectorAll('input[type=checkbox]'); }
+function updateDirCount() {
+  var rows = dirCheckboxes(), n = 0;
+  rows.forEach(function (cb) { if (cb.checked) n++; });
+  $('dir-count').textContent = '已选 ' + n + ' / ' + rows.length;
+}
+$('dirlist').addEventListener('change', function (e) {
+  if (e.target && e.target.type === 'checkbox') updateDirCount();
+});
+$('dir-all').onclick = function () {
+  dirCheckboxes().forEach(function (cb) { cb.checked = true; });
+  updateDirCount();
+};
+$('dir-invert').onclick = function () {
+  dirCheckboxes().forEach(function (cb) { cb.checked = !cb.checked; });
+  updateDirCount();
+};
 
 $('pickdir').onclick = function () { openBrowser('dir', null); };
 
@@ -430,7 +470,7 @@ function listDir() {
 $('listdir').onclick = listDir;
 
 $('pl-start').onclick = function () {
-  var rows = $('dirlist').querySelectorAll('input[type=checkbox]');
+  var rows = dirCheckboxes();
   var items = [];
   rows.forEach(function (cb) { if (cb.checked) items.push(dirItems[+cb.dataset.i]); });
   if (!items.length) { say('请至少勾选一个视频', true); return; }
@@ -450,6 +490,20 @@ $('b60').onclick = function () { jump(-60000); };
 $('b10').onclick = function () { jump(-10000); };
 $('f10').onclick = function () { jump(10000); };
 $('f60').onclick = function () { jump(60000); };
+
+var speedButtons = Array.prototype.slice.call(document.querySelectorAll('.speedbtn'));
+speedButtons.forEach(function (b) {
+  b.onclick = function () {
+    var v = Number(b.getAttribute('data-speed'));
+    run('设置倍速 ' + v + 'x', api('/api/speed', { speed: v })).then(refresh);
+  };
+});
+function showSpeed(s) {
+  var cur = Number((s && s.speed) || 1);
+  speedButtons.forEach(function (b) {
+    b.className = 'speedbtn' + (Number(b.getAttribute('data-speed')) === cur ? ' active' : '');
+  });
+}
 
 var dragging = false, duration = 0;
 function fmt(ms) {

@@ -312,6 +312,7 @@ type fakeTV struct {
 	cmds   []string
 	seeks  []string // "delta|ms" as received
 	names  []string // names sent to /api/name
+	speeds []string // speed values sent to /api/speed
 }
 
 func newFakeTV(t *testing.T, pin string) *fakeTV {
@@ -336,10 +337,12 @@ func newFakeTV(t *testing.T, pin string) *fakeTV {
 			}
 			f.names = append(f.names, name)
 		case "/api/state":
-			_, _ = w.Write([]byte(`{"state":"PLAYING","uri":"x","device":"EasyCast太阳","ip":"1.2.3.4","pos":5000,"dur":600000,"seekable":true}`))
+			_, _ = w.Write([]byte(`{"state":"PLAYING","uri":"x","device":"EasyCast太阳","ip":"1.2.3.4","pos":5000,"dur":600000,"seekable":true,"speed":1.25}`))
 			return
 		case "/api/seek":
 			f.seeks = append(f.seeks, r.PostForm.Get("delta")+"|"+r.PostForm.Get("ms"))
+		case "/api/speed":
+			f.speeds = append(f.speeds, r.PostForm.Get("speed"))
 		default:
 			f.cmds = append(f.cmds, strings.TrimPrefix(r.URL.Path, "/api/"))
 		}
@@ -543,6 +546,62 @@ func TestUISeekForwardsToTVAndStatusCarriesProgress(t *testing.T) {
 	}
 	if st.TV.Pos != 5000 || st.TV.Dur != 600000 || !st.TV.Seekable {
 		t.Fatalf("status tv progress = %+v", st.TV)
+	}
+}
+
+func TestUISpeedForwardsToTVAndStatusCarriesSpeed(t *testing.T) {
+	tv := newFakeTV(t, "1234")
+	a := testApp(t, strings.TrimPrefix(tv.URL, "http://"), "1234")
+	ui := httptest.NewServer(a.uiHandler())
+	defer ui.Close()
+
+	post := func(body string) int {
+		req, _ := http.NewRequest("POST", ui.URL+"/api/speed", strings.NewReader(body))
+		req.Header.Set("X-EasyCast", "1")
+		req.Host = "127.0.0.1:9000"
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	for _, tc := range []struct {
+		body string
+		want string
+	}{
+		{`{"speed":0.75}`, "0.75"},
+		{`{"speed":0.8}`, "0.8"},
+		{`{"speed":0.85}`, "0.85"},
+		{`{"speed":1}`, "1"},
+	} {
+		if c := post(tc.body); c != 200 {
+			t.Errorf("body %q: status %d, want 200", tc.body, c)
+		}
+		if len(tv.speeds) == 0 || tv.speeds[len(tv.speeds)-1] != tc.want {
+			t.Errorf("TV got speeds %q, last want %q", tv.speeds, tc.want)
+		}
+	}
+	for _, bad := range []string{`{}`, `{"speed":null}`, `not json`, `{"speed":0.74}`, `{"speed":1.01}`} {
+		if c := post(bad); c != 400 {
+			t.Errorf("body %q: status %d, want 400", bad, c)
+		}
+	}
+
+	req := httptest.NewRequest("GET", "/api/status", nil)
+	req.Host = "127.0.0.1:9000"
+	rec := httptest.NewRecorder()
+	a.uiHandler().ServeHTTP(rec, req)
+	var st struct {
+		TV struct {
+			Speed float64 `json:"speed"`
+		} `json:"tv"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.TV.Speed != 1.25 {
+		t.Fatalf("status tv.speed = %v, want 1.25", st.TV.Speed)
 	}
 }
 

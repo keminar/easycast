@@ -37,6 +37,9 @@ object WebPage {
   .item .t { color: #8ab4f8; font-size: 13px; white-space: nowrap; }
   .item .u { flex: 1; word-break: break-all; font-size: 13px; color: #ccc; }
   .item button { padding: 6px 12px; font-size: 14px; }
+  .speed button { padding: 8px 12px; font-size: 14px; }
+  .speed button.active { background: #1e88e5; }
+  #speedinfo { color: #bbb; font-size: 13px; align-self: center; margin-left: 4px; }
 </style>
 </head>
 <body>
@@ -66,6 +69,14 @@ object WebPage {
     <button id="b10">⏪ 10 秒</button>
     <button id="f10">10 秒 ⏩</button>
     <button id="f60">60 秒 ⏩</button>
+  </div>
+  <div class="row speed">
+    <span id="speedinfo">倍速</span>
+    <button data-speed="0.75">0.75x</button>
+    <button data-speed="0.8">0.8x</button>
+    <button data-speed="0.85">0.85x</button>
+    <button data-speed="0.9">0.9x</button>
+    <button data-speed="1">1x</button>
   </div>
   <div id="msg"></div>
 
@@ -120,6 +131,21 @@ el('b10').onclick = function () { jump(-10000); };
 el('f10').onclick = function () { jump(10000); };
 el('f60').onclick = function () { jump(60000); };
 
+var speedButtons = Array.prototype.slice.call(document.querySelectorAll('.speed button'));
+speedButtons.forEach(function (b) {
+  b.onclick = function () {
+    var v = b.getAttribute('data-speed');
+    act('/api/speed', { speed: v }, '已设为 ' + v + 'x');
+  };
+});
+function showSpeed(s) {
+  var cur = Number(s.speed || 1);
+  el('speedinfo').textContent = '倍速 ' + cur + 'x';
+  speedButtons.forEach(function (b) {
+    b.className = Number(b.getAttribute('data-speed')) === cur ? 'active' : '';
+  });
+}
+
 var dragging = false, duration = 0;
 function fmt(ms) {
   var t = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60;
@@ -158,6 +184,7 @@ function refresh() {
     var s = r.data;
     el('info').textContent = '设备：' + s.device + '　状态：' + (STATES[s.state] || s.state);
     showProgress(s);
+    showSpeed(s);
   }).catch(function () { el('info').textContent = '连不上电视'; });
 
   call('/api/recent').then(function (r) {
